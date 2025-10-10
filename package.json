@@ -1,0 +1,35 @@
+{
+  "name": "google-ads-enhanced-conversions",
+  "version": "1.0.0",
+  "description": "Google Ads Enhanced Conversions - Buyer Lead Scoring System for QuietLight.com",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node src/index.js",
+    "test": "echo \"No tests yet\" && exit 0"
+  },
+  "keywords": [
+    "google-ads",
+    "enhanced-conversions",
+    "lead-scoring"
+  ],
+  "author": "QuietLight",
+  "license": "MIT",
+  "dependencies": {
+    "axios": "^1.6.5",
+    "dotenv": "^16.3.1",
+    "google-ads-api": "^21.0.1",
+    "google-auth-library": "^9.15.1",
+    "googleapis": "^162.0.0",
+    "mysql2": "^3.7.0",
+    "node-cron": "^3.0.3",
+    "ssh2": "^1.15.0",
+    "tunnel-ssh": "^5.1.2"
+  },
+  "devDependencies": {
+    "eslint": "^8.56.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

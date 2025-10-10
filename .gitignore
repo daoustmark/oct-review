@@ -1,0 +1,52 @@
+# Documentation (not needed in repo)
+*.md
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.template
+
+# Credential files
+.keys/
+*.pem
+*.key
+*-key.json
+service-account*.json
+
+# Allow package files
+!package.json
+!package-lock.json
+
+# State and data files
+data/
+*.db
+*.sqlite
+
+# Node modules
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Runtime files
+*.pid
+*.seed
+*.log
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+.*.swp
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+
+# Test coverage
+coverage/
+.nyc_output/
