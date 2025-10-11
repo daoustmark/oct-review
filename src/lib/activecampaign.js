@@ -65,9 +65,12 @@ class ActiveCampaignClient {
       const buyers = [];
       let offset = 0;
       const batchSize = 100;
+      let totalFetched = 0;
 
       // CORRECT APPROACH: Use contactLists endpoint to get actual list members
       // The filters[lists] parameter does NOT work in AC API v3
+      logger.info('Fetching contactList records from ActiveCampaign...');
+
       while (true) {
         // Step 1: Get contactList records for this list
         const listResponse = await this.client.get('/api/3/contactLists', {
@@ -88,6 +91,10 @@ class ActiveCampaignClient {
         // Step 2: For each contactList record, fetch the full contact with fieldValues
         for (const record of contactListRecords) {
           const contactId = record.contact;
+
+          // Rate limiting: Wait 100ms between requests to avoid 403
+          // ActiveCampaign allows ~60-120 calls/minute, so 100ms = max 600/min (safe)
+          await new Promise(resolve => setTimeout(resolve, 100));
 
           // Fetch contact details with fieldValues
           const contactResponse = await this.client.get(`/api/3/contacts/${contactId}`, {
@@ -125,6 +132,13 @@ class ActiveCampaignClient {
             ac_contact_id: contact.id,
             gclid: gclid, // Will be null if not found
           });
+
+          totalFetched++;
+
+          // Progress logging every 100 contacts
+          if (totalFetched % 100 === 0) {
+            logger.info(`Fetching progress: ${totalFetched} contacts retrieved...`);
+          }
 
           // Stop if we've reached the test limit
           if (limit > 0 && buyers.length >= limit) {
