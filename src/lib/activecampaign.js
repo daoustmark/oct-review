@@ -62,21 +62,19 @@ class ActiveCampaignClient {
         throw new Error('AC_LIST_ID not configured in .env. Please set the PPC buyer list ID.');
       }
 
-      const buyers = [];
+      // PHASE 1: Collect all contact IDs from the list
+      // The filters[lists] parameter does NOT work in AC API v3, so we use contactLists endpoint
+      logger.info('Phase 1: Collecting contact IDs from list...');
+
+      const validContactIds = new Set();
       let offset = 0;
       const batchSize = 100;
-      let totalFetched = 0;
-
-      // CORRECT APPROACH: Use contactLists endpoint to get actual list members
-      // The filters[lists] parameter does NOT work in AC API v3
-      logger.info('Fetching contactList records from ActiveCampaign...');
 
       while (true) {
-        // Step 1: Get contactList records for this list
         const listResponse = await this.client.get('/api/3/contactLists', {
           params: {
             'filters[list]': this.listId,
-            'filters[status]': 1, // Only active subscribers (status=1)
+            'filters[status]': 1, // Only active subscribers
             limit: batchSize,
             offset: offset,
           },
@@ -88,36 +86,64 @@ class ActiveCampaignClient {
           break;
         }
 
-        // Step 2: For each contactList record, fetch the full contact with fieldValues
+        // Add contact IDs to our Set
         for (const record of contactListRecords) {
-          const contactId = record.contact;
+          validContactIds.add(record.contact);
+        }
 
-          // Rate limiting: Wait 100ms between requests to avoid 403
-          // ActiveCampaign allows ~60-120 calls/minute, so 100ms = max 600/min (safe)
-          await new Promise(resolve => setTimeout(resolve, 100));
+        offset += batchSize;
 
-          // Fetch contact details with fieldValues
-          const contactResponse = await this.client.get(`/api/3/contacts/${contactId}`, {
-            params: {
-              include: 'fieldValues',
-            },
-          });
+        if (contactListRecords.length < batchSize) {
+          break;
+        }
+      }
 
-          const contact = contactResponse.data.contact;
-          if (!contact) continue;
+      logger.info(`Phase 1 complete: Found ${validContactIds.size} contacts on list ${this.listId}`);
 
-        // Transform contact to our format
+      // PHASE 2: Batch fetch contacts and filter to valid IDs
+      // We fetch in batches and check against our Set of valid IDs
+      // Stop early once we've found all contacts from our list
+      logger.info('Phase 2: Batch fetching contacts and filtering...');
+
+      const buyers = [];
+      const remainingIds = new Set(validContactIds);
+      offset = 0;
+      let totalProcessed = 0;
+
+      while (remainingIds.size > 0 && (limit === 0 || buyers.length < limit)) {
+        // Fetch batch of contacts with fieldValues
+        const contactsResponse = await this.client.get('/api/3/contacts', {
+          params: {
+            limit: batchSize,
+            offset: offset,
+            include: 'fieldValues',
+          },
+        });
+
+        const contacts = contactsResponse.data.contacts || [];
+
+        if (contacts.length === 0) {
+          logger.warn(`Pagination ended but still missing ${remainingIds.size} contacts from list`);
+          break;
+        }
+
+        // Filter to only contacts that are on our list
+        for (const contact of contacts) {
+          if (!remainingIds.has(contact.id)) {
+            continue; // Skip contacts not on list 45
+          }
+
+          // Remove from remaining IDs
+          remainingIds.delete(contact.id);
 
           // Extract gclid from fieldValues if it exists
           let gclid = null;
 
-          // Check if contact has fieldValues with gclid
           if (contact.fieldValues && Array.isArray(contact.fieldValues)) {
-            // Look for gclid in the fieldValues array
             const gclidField = contact.fieldValues.find(fv =>
               fv.field && (
                 fv.field.toLowerCase().includes('gclid') ||
-                fv.value?.match(/^Gclid[A-Za-z0-9_-]+$/) // gclid format
+                fv.value?.match(/^Gclid[A-Za-z0-9_-]+$/)
               )
             );
 
@@ -128,16 +154,16 @@ class ActiveCampaignClient {
 
           buyers.push({
             email: contact.email,
-            date_added: contact.cdate, // Created date in ISO format
+            date_added: contact.cdate,
             ac_contact_id: contact.id,
-            gclid: gclid, // Will be null if not found
+            gclid: gclid,
           });
 
-          totalFetched++;
+          totalProcessed++;
 
-          // Progress logging every 100 contacts
-          if (totalFetched % 100 === 0) {
-            logger.info(`Fetching progress: ${totalFetched} contacts retrieved...`);
+          // Progress logging every 500 contacts found
+          if (totalProcessed % 500 === 0) {
+            logger.info(`Fetching progress: ${totalProcessed}/${validContactIds.size} contacts retrieved (${remainingIds.size} remaining)...`);
           }
 
           // Stop if we've reached the test limit
@@ -149,11 +175,13 @@ class ActiveCampaignClient {
           }
         }
 
-        logger.debug(`Fetched ${contactListRecords.length} contactList records (offset: ${offset})`);
         offset += batchSize;
 
-        // Safety check - if we get less than batch size, we're done
-        if (contactListRecords.length < batchSize) {
+        // Safety check - if we get less than batch size, we're at the end
+        if (contacts.length < batchSize) {
+          if (remainingIds.size > 0) {
+            logger.warn(`Reached end of contacts but still missing ${remainingIds.size} from list`);
+          }
           break;
         }
       }
