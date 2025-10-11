@@ -66,35 +66,26 @@ class ActiveCampaignClient {
       let offset = 0;
       const batchSize = 100;
 
-      // Fetch contacts that are members of this specific list
+      // Try using contacts endpoint with list filter
+      // ActiveCampaign v3 API should support filters[lists] parameter
       while (true) {
-        const response = await this.client.get(`/api/3/lists/${this.listId}/contacts`, {
+        const response = await this.client.get('/api/3/contacts', {
           params: {
+            'filters[lists]': this.listId, // Try filters[lists] instead of filters[listid]
             limit: batchSize,
             offset: offset,
+            include: 'fieldValues',
           },
         });
 
-        const contactListRecords = response.data.contacts || [];
+        const contacts = response.data.contacts || [];
 
-        if (contactListRecords.length === 0) {
+        if (contacts.length === 0) {
           break;
         }
 
-        // For each contact list record, fetch the full contact details
-        for (const record of contactListRecords) {
-          const contactId = record.contact;
-
-          // Fetch full contact details including fieldValues
-          const contactResponse = await this.client.get(`/api/3/contacts/${contactId}`, {
-            params: {
-              include: 'fieldValues',
-            },
-          });
-
-          const contact = contactResponse.data.contact;
-          if (!contact) continue;
-
+        // Transform contacts to our format
+        for (const contact of contacts) {
           // Extract gclid from fieldValues if it exists
           let gclid = null;
 
@@ -129,19 +120,20 @@ class ActiveCampaignClient {
           }
         }
 
-        logger.debug(`Fetched ${contactListRecords.length} contacts from list (offset: ${offset})`);
+        logger.debug(`Fetched ${contacts.length} contacts from list (offset: ${offset})`);
         offset += batchSize;
 
         // Safety check - if we get less than batch size, we're done
-        if (contactListRecords.length < batchSize) {
+        if (contacts.length < batchSize) {
           break;
         }
       }
 
       const gclidCount = buyers.filter(b => b.gclid).length;
-      logger.info(`Fetched ${buyers.length} total buyer contacts`, {
+      logger.info(`Fetched ${buyers.length} total buyer contacts from list ${this.listId}`, {
         with_gclid: gclidCount,
         without_gclid: buyers.length - gclidCount,
+        sample_emails: buyers.slice(0, 3).map(b => b.email),
       });
 
       return buyers;
