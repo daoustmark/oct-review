@@ -19,33 +19,42 @@ class Database {
   getSSHPrivateKey() {
     // Check if SSH_KEY_CONTENT is set (for Railway/cloud deployment)
     if (process.env.SSH_KEY_CONTENT) {
-      logger.debug('Using SSH key from environment variable');
+      logger.info('Using SSH key from environment variable');
 
       // Decode if base64 encoded
       let keyContent = process.env.SSH_KEY_CONTENT;
+      const originalStart = keyContent.substring(0, 50);
+      logger.info(`SSH key format detection: starts with "${originalStart}"`);
+
       if (keyContent.startsWith('LS0tLS1CRUdJTi')) { // Base64 check
+        logger.info('Detected base64 encoded key, decoding...');
         keyContent = Buffer.from(keyContent, 'base64').toString('utf-8');
-      } else {
+      } else if (keyContent.includes('\\n')) {
+        logger.info('Detected escaped newlines, replacing...');
         // Replace literal \n with actual newlines if needed
         keyContent = keyContent.replace(/\\n/g, '\n');
       }
 
-      // Parse the key to ensure it's in a compatible format
-      const parsed = utils.parseKey(keyContent);
-      if (parsed instanceof Error) {
-        throw new Error(`Failed to parse SSH key: ${parsed.message}`);
-      }
+      logger.info(`After processing, key starts with: "${keyContent.substring(0, 50)}"`);
 
-      // For OpenSSH format keys, we need to extract the PEM format
-      // The parseKey returns a parsed key object with getPrivatePEM() method
+      // Try to parse and convert the key format
       let finalKeyContent = keyContent;
-      if (parsed && typeof parsed.getPrivatePEM === 'function') {
-        try {
-          finalKeyContent = parsed.getPrivatePEM();
-          logger.debug('Converted OpenSSH key to PEM format');
-        } catch (err) {
-          logger.debug('Key is already in compatible format');
+      try {
+        const parsed = utils.parseKey(keyContent);
+        if (parsed instanceof Error) {
+          logger.warn(`parseKey returned error: ${parsed.message}, will try using key as-is`);
+        } else if (parsed && typeof parsed.getPrivatePEM === 'function') {
+          try {
+            finalKeyContent = parsed.getPrivatePEM();
+            logger.info('Successfully converted OpenSSH key to PEM format');
+          } catch (err) {
+            logger.info('Could not convert to PEM, using original format');
+          }
+        } else {
+          logger.info('Key parsed successfully, using as-is');
         }
+      } catch (err) {
+        logger.warn(`Failed to parse SSH key: ${err.message}, will try using key as-is`);
       }
 
       // Write to temporary file
