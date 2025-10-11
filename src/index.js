@@ -52,12 +52,33 @@ async function main() {
 
     // Step 2: Fetch buyers from ActiveCampaign
     logger.info('Step 2: Fetching buyers from ActiveCampaign');
-    const buyers = await acClient.fetchBuyerContacts(testLimit);
+    const allBuyers = await acClient.fetchBuyerContacts(testLimit);
 
-    if (buyers.length === 0) {
+    if (allBuyers.length === 0) {
       logger.warn('No buyers found in ActiveCampaign. Exiting.');
       return;
     }
+
+    // Filter to only buyers added within last 90 days (attribution window)
+    const now = new Date();
+    const ninetyDaysAgo = new Date(now.getTime() - (90 * 24 * 60 * 60 * 1000));
+
+    const buyers = allBuyers.filter(buyer => {
+      const dateAdded = new Date(buyer.date_added);
+      return dateAdded >= ninetyDaysAgo;
+    });
+
+    const filteredCount = allBuyers.length - buyers.length;
+    if (filteredCount > 0) {
+      logger.info(`Filtered out ${filteredCount} buyers older than 90 days (outside attribution window)`);
+    }
+
+    if (buyers.length === 0) {
+      logger.warn('No buyers within 90-day attribution window. Exiting.');
+      return;
+    }
+
+    logger.info(`Processing ${buyers.length} buyers within 90-day attribution window`);
 
     // Step 3: Connect to database and enrich buyer data
     logger.info('Step 3: Connecting to database and enriching buyer data');
