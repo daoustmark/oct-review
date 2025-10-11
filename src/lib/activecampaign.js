@@ -66,26 +66,41 @@ class ActiveCampaignClient {
       let offset = 0;
       const batchSize = 100;
 
-      // Try using contacts endpoint with list filter
-      // ActiveCampaign v3 API should support filters[lists] parameter
+      // CORRECT APPROACH: Use contactLists endpoint to get actual list members
+      // The filters[lists] parameter does NOT work in AC API v3
       while (true) {
-        const response = await this.client.get('/api/3/contacts', {
+        // Step 1: Get contactList records for this list
+        const listResponse = await this.client.get('/api/3/contactLists', {
           params: {
-            'filters[lists]': this.listId, // Try filters[lists] instead of filters[listid]
+            'filters[list]': this.listId,
+            'filters[status]': 1, // Only active subscribers (status=1)
             limit: batchSize,
             offset: offset,
-            include: 'fieldValues',
           },
         });
 
-        const contacts = response.data.contacts || [];
+        const contactListRecords = listResponse.data.contactLists || [];
 
-        if (contacts.length === 0) {
+        if (contactListRecords.length === 0) {
           break;
         }
 
-        // Transform contacts to our format
-        for (const contact of contacts) {
+        // Step 2: For each contactList record, fetch the full contact with fieldValues
+        for (const record of contactListRecords) {
+          const contactId = record.contact;
+
+          // Fetch contact details with fieldValues
+          const contactResponse = await this.client.get(`/api/3/contacts/${contactId}`, {
+            params: {
+              include: 'fieldValues',
+            },
+          });
+
+          const contact = contactResponse.data.contact;
+          if (!contact) continue;
+
+        // Transform contact to our format
+
           // Extract gclid from fieldValues if it exists
           let gclid = null;
 
@@ -120,11 +135,11 @@ class ActiveCampaignClient {
           }
         }
 
-        logger.debug(`Fetched ${contacts.length} contacts from list (offset: ${offset})`);
+        logger.debug(`Fetched ${contactListRecords.length} contactList records (offset: ${offset})`);
         offset += batchSize;
 
         // Safety check - if we get less than batch size, we're done
-        if (contacts.length < batchSize) {
+        if (contactListRecords.length < batchSize) {
           break;
         }
       }
