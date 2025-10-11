@@ -51,30 +51,12 @@ async function main() {
     logger.info('Previous run statistics', previousStats);
 
     // Step 2: Fetch buyers from ActiveCampaign
+    // Note: API now filters to 90-day window with filters[created_after] parameter
     logger.info('Step 2: Fetching buyers from ActiveCampaign');
-    const allBuyers = await acClient.fetchBuyerContacts(testLimit);
-
-    if (allBuyers.length === 0) {
-      logger.warn('No buyers found in ActiveCampaign. Exiting.');
-      return;
-    }
-
-    // Filter to only buyers added within last 90 days (attribution window)
-    const now = new Date();
-    const ninetyDaysAgo = new Date(now.getTime() - (90 * 24 * 60 * 60 * 1000));
-
-    const buyers = allBuyers.filter(buyer => {
-      const dateAdded = new Date(buyer.date_added);
-      return dateAdded >= ninetyDaysAgo;
-    });
-
-    const filteredCount = allBuyers.length - buyers.length;
-    if (filteredCount > 0) {
-      logger.info(`Filtered out ${filteredCount} buyers older than 90 days (outside attribution window)`);
-    }
+    const buyers = await acClient.fetchBuyerContacts(testLimit);
 
     if (buyers.length === 0) {
-      logger.warn('No buyers within 90-day attribution window. Exiting.');
+      logger.warn('No buyers found within 90-day attribution window. Exiting.');
       return;
     }
 

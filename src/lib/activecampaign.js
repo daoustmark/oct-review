@@ -68,7 +68,15 @@ class ActiveCampaignClient {
       const batchSize = 100;
       let totalFetched = 0;
 
-      logger.info('Fetching contacts from list using listid parameter...');
+      // Calculate 90 days ago for attribution window filtering
+      const now = new Date();
+      const ninetyDaysAgo = new Date(now.getTime() - (90 * 24 * 60 * 60 * 1000));
+      const createdAfter = ninetyDaysAgo.toISOString().split('T')[0]; // Format: YYYY-MM-DD
+
+      logger.info('Fetching contacts from list using listid parameter...', {
+        created_after: createdAfter,
+        attribution_window: '90 days'
+      });
 
       while (true) {
         const response = await this.client.get('/api/3/contacts', {
@@ -78,6 +86,7 @@ class ActiveCampaignClient {
             limit: batchSize,
             offset: offset,
             include: 'fieldValues', // Include custom fields for GCLID
+            'filters[created_after]': createdAfter, // Only fetch contacts within 90-day window
           },
         });
 
