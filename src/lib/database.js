@@ -30,21 +30,31 @@ class Database {
       const hasNewline = keyContent.includes('\n');
       const hasHeaders = keyContent.startsWith('-----');
       const isBase64Chars = /^[A-Za-z0-9+/=]+$/.test(keyContent);
+      // Check if base64 WITH newlines (strip newlines and test)
+      const isBase64WithNewlines = /^[A-Za-z0-9+/=\n\r]+$/.test(keyContent);
 
-      logger.info(`Key analysis: hasNewline=${hasNewline}, hasHeaders=${hasHeaders}, isBase64Chars=${isBase64Chars}`);
+      logger.info(`Key analysis: hasNewline=${hasNewline}, hasHeaders=${hasHeaders}, isBase64Chars=${isBase64Chars}, isBase64WithNewlines=${isBase64WithNewlines}`);
 
-      const isBase64WithoutHeaders = !hasNewline && !hasHeaders && isBase64Chars;
-
-      if (isBase64WithoutHeaders) {
-        logger.info('Detected base64 content without headers, reconstructing OpenSSH key...');
-        // Add OpenSSH headers and newlines
-        const lines = keyContent.match(/.{1,64}/g) || []; // Split into 64-char lines
+      // Case 1: Base64 content with newlines but no headers (most common Railway scenario)
+      if (hasNewline && !hasHeaders && isBase64WithNewlines) {
+        logger.info('Detected base64 content with newlines but no headers, reconstructing OpenSSH key...');
+        // Add OpenSSH headers
+        keyContent = '-----BEGIN OPENSSH PRIVATE KEY-----\n' +
+                     keyContent.trim() + '\n' +
+                     '-----END OPENSSH PRIVATE KEY-----\n';
+      }
+      // Case 2: Base64 content without newlines or headers (compact base64)
+      else if (!hasNewline && !hasHeaders && isBase64Chars) {
+        logger.info('Detected compact base64 content without headers, reconstructing OpenSSH key...');
+        // Add OpenSSH headers and split into lines
+        const lines = keyContent.match(/.{1,64}/g) || [];
         keyContent = '-----BEGIN OPENSSH PRIVATE KEY-----\n' +
                      lines.join('\n') + '\n' +
                      '-----END OPENSSH PRIVATE KEY-----\n';
-      } else if (keyContent.includes('\\n')) {
+      }
+      // Case 3: Escaped newlines (literal \n characters)
+      else if (keyContent.includes('\\n')) {
         logger.info('Detected escaped newlines, replacing...');
-        // Replace literal \n with actual newlines if needed
         keyContent = keyContent.replace(/\\n/g, '\n');
       }
 
