@@ -27,9 +27,13 @@ class Database {
       logger.info(`SSH key format detection: starts with "${originalStart}"`);
 
       // Check if it's the base64 content without headers (Railway might strip them)
-      const isBase64WithoutHeaders = !keyContent.includes('\n') &&
-                                      !keyContent.startsWith('-----') &&
-                                      /^[A-Za-z0-9+/=]+$/.test(keyContent);
+      const hasNewline = keyContent.includes('\n');
+      const hasHeaders = keyContent.startsWith('-----');
+      const isBase64Chars = /^[A-Za-z0-9+/=]+$/.test(keyContent);
+
+      logger.info(`Key analysis: hasNewline=${hasNewline}, hasHeaders=${hasHeaders}, isBase64Chars=${isBase64Chars}`);
+
+      const isBase64WithoutHeaders = !hasNewline && !hasHeaders && isBase64Chars;
 
       if (isBase64WithoutHeaders) {
         logger.info('Detected base64 content without headers, reconstructing OpenSSH key...');
