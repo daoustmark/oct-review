@@ -26,7 +26,12 @@ class Database {
       const originalStart = keyContent.substring(0, 50);
       logger.info(`SSH key format detection: starts with "${originalStart}"`);
 
-      if (keyContent.startsWith('LS0tLS1CRUdJTi')) { // Base64 check
+      // Check if it's base64 encoded (no newlines, only base64 chars, and doesn't start with -----)
+      const isBase64 = !keyContent.includes('\n') &&
+                       !keyContent.startsWith('-----') &&
+                       /^[A-Za-z0-9+/=]+$/.test(keyContent);
+
+      if (isBase64) {
         logger.info('Detected base64 encoded key, decoding...');
         keyContent = Buffer.from(keyContent, 'base64').toString('utf-8');
       } else if (keyContent.includes('\\n')) {
