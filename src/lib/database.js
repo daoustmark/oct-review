@@ -1,5 +1,6 @@
 const mysql = require('mysql2/promise');
 const { createTunnel } = require('tunnel-ssh');
+const { parseKey } = require('ssh2');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -29,9 +30,27 @@ class Database {
         keyContent = keyContent.replace(/\\n/g, '\n');
       }
 
+      // Parse the key to ensure it's in a compatible format
+      const parsed = parseKey(keyContent);
+      if (parsed instanceof Error) {
+        throw new Error(`Failed to parse SSH key: ${parsed.message}`);
+      }
+
+      // For OpenSSH format keys, we need to extract the PEM format
+      // The parseKey returns a parsed key object with getPrivatePEM() method
+      let finalKeyContent = keyContent;
+      if (parsed && typeof parsed.getPrivatePEM === 'function') {
+        try {
+          finalKeyContent = parsed.getPrivatePEM();
+          logger.debug('Converted OpenSSH key to PEM format');
+        } catch (err) {
+          logger.debug('Key is already in compatible format');
+        }
+      }
+
       // Write to temporary file
       this.tempKeyPath = path.join(os.tmpdir(), 'ssh_key_temp');
-      fs.writeFileSync(this.tempKeyPath, keyContent, { mode: 0o600 });
+      fs.writeFileSync(this.tempKeyPath, finalKeyContent, { mode: 0o600 });
       return fs.readFileSync(this.tempKeyPath);
     }
 
