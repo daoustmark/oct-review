@@ -66,31 +66,41 @@ class ActiveCampaignClient {
       let offset = 0;
       const batchSize = 100;
 
+      // Fetch contacts that are members of this specific list
       while (true) {
-        const response = await this.client.get('/api/3/contacts', {
+        const response = await this.client.get(`/api/3/lists/${this.listId}/contacts`, {
           params: {
-            'filters[listid]': this.listId,
             limit: batchSize,
             offset: offset,
-            include: 'fieldValues', // Include custom field values
           },
         });
 
-        const contacts = response.data.contacts || [];
+        const contactListRecords = response.data.contacts || [];
 
-        if (contacts.length === 0) {
+        if (contactListRecords.length === 0) {
           break;
         }
 
-        // Transform contacts to our format
-        for (const contact of contacts) {
+        // For each contact list record, fetch the full contact details
+        for (const record of contactListRecords) {
+          const contactId = record.contact;
+
+          // Fetch full contact details including fieldValues
+          const contactResponse = await this.client.get(`/api/3/contacts/${contactId}`, {
+            params: {
+              include: 'fieldValues',
+            },
+          });
+
+          const contact = contactResponse.data.contact;
+          if (!contact) continue;
+
           // Extract gclid from fieldValues if it exists
           let gclid = null;
 
           // Check if contact has fieldValues with gclid
           if (contact.fieldValues && Array.isArray(contact.fieldValues)) {
             // Look for gclid in the fieldValues array
-            // The field might be named "gclid", "GCLID", or similar
             const gclidField = contact.fieldValues.find(fv =>
               fv.field && (
                 fv.field.toLowerCase().includes('gclid') ||
@@ -119,11 +129,11 @@ class ActiveCampaignClient {
           }
         }
 
-        logger.debug(`Fetched ${contacts.length} contacts (offset: ${offset})`);
+        logger.debug(`Fetched ${contactListRecords.length} contacts from list (offset: ${offset})`);
         offset += batchSize;
 
         // Safety check - if we get less than batch size, we're done
-        if (contacts.length < batchSize) {
+        if (contactListRecords.length < batchSize) {
           break;
         }
       }
