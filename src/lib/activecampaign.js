@@ -62,14 +62,20 @@ class ActiveCampaignClient {
         throw new Error('AC_LIST_ID not configured in .env. Please set the PPC buyer list ID.');
       }
 
-      // PHASE 1: Collect all contact IDs from the list
+      // PHASE 1: Collect contact IDs from the list
       // The filters[lists] parameter does NOT work in AC API v3, so we use contactLists endpoint
-      logger.info('Phase 1: Collecting contact IDs from list...');
+      logger.info('Phase 1: Collecting contact IDs from list...', {
+        test_limit: limit || 'no limit'
+      });
 
       const validContactIds = new Set();
       let offset = 0;
       const batchSize = 100;
       let batchCount = 0;
+
+      // If TEST_LIMIT is set, only collect enough IDs to satisfy the limit
+      // No point collecting 16,000 IDs if we only need 30
+      const maxIdsToCollect = limit > 0 ? limit * 10 : Infinity; // Collect 10x limit as buffer
 
       while (true) {
         logger.info(`Phase 1 progress: Fetching batch at offset ${offset}...`);
@@ -96,6 +102,17 @@ class ActiveCampaignClient {
         // Add contact IDs to our Set
         for (const record of contactListRecords) {
           validContactIds.add(record.contact);
+
+          // Stop early if we've collected enough for TEST_LIMIT
+          if (limit > 0 && validContactIds.size >= maxIdsToCollect) {
+            logger.info(`Phase 1 progress: Collected enough IDs for TEST_LIMIT (${validContactIds.size} >= ${maxIdsToCollect})`);
+            break;
+          }
+        }
+
+        // Check if we've collected enough
+        if (limit > 0 && validContactIds.size >= maxIdsToCollect) {
+          break;
         }
 
         offset += batchSize;
