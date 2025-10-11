@@ -21,19 +21,23 @@ class Database {
     if (process.env.SSH_KEY_CONTENT) {
       logger.info('Using SSH key from environment variable');
 
-      // Decode if base64 encoded
+      // Decode if base64 encoded or handle missing headers
       let keyContent = process.env.SSH_KEY_CONTENT;
       const originalStart = keyContent.substring(0, 50);
       logger.info(`SSH key format detection: starts with "${originalStart}"`);
 
-      // Check if it's base64 encoded (no newlines, only base64 chars, and doesn't start with -----)
-      const isBase64 = !keyContent.includes('\n') &&
-                       !keyContent.startsWith('-----') &&
-                       /^[A-Za-z0-9+/=]+$/.test(keyContent);
+      // Check if it's the base64 content without headers (Railway might strip them)
+      const isBase64WithoutHeaders = !keyContent.includes('\n') &&
+                                      !keyContent.startsWith('-----') &&
+                                      /^[A-Za-z0-9+/=]+$/.test(keyContent);
 
-      if (isBase64) {
-        logger.info('Detected base64 encoded key, decoding...');
-        keyContent = Buffer.from(keyContent, 'base64').toString('utf-8');
+      if (isBase64WithoutHeaders) {
+        logger.info('Detected base64 content without headers, reconstructing OpenSSH key...');
+        // Add OpenSSH headers and newlines
+        const lines = keyContent.match(/.{1,64}/g) || []; // Split into 64-char lines
+        keyContent = '-----BEGIN OPENSSH PRIVATE KEY-----\n' +
+                     lines.join('\n') + '\n' +
+                     '-----END OPENSSH PRIVATE KEY-----\n';
       } else if (keyContent.includes('\\n')) {
         logger.info('Detected escaped newlines, replacing...');
         // Replace literal \n with actual newlines if needed
