@@ -1,12 +1,48 @@
 const mysql = require('mysql2/promise');
 const { createTunnel } = require('tunnel-ssh');
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const logger = require('./logger');
 
 class Database {
   constructor() {
     this.connection = null;
     this.tunnel = null;
+    this.tempKeyPath = null;
+  }
+
+  /**
+   * Get SSH private key (from file or environment variable)
+   */
+  getSSHPrivateKey() {
+    // Check if SSH_KEY_CONTENT is set (for Railway/cloud deployment)
+    if (process.env.SSH_KEY_CONTENT) {
+      logger.debug('Using SSH key from environment variable');
+
+      // Decode if base64 encoded
+      let keyContent = process.env.SSH_KEY_CONTENT;
+      if (keyContent.startsWith('LS0tLS1CRUdJTi')) { // Base64 check
+        keyContent = Buffer.from(keyContent, 'base64').toString('utf-8');
+      } else {
+        // Replace literal \n with actual newlines if needed
+        keyContent = keyContent.replace(/\\n/g, '\n');
+      }
+
+      // Write to temporary file
+      this.tempKeyPath = path.join(os.tmpdir(), 'ssh_key_temp');
+      fs.writeFileSync(this.tempKeyPath, keyContent, { mode: 0o600 });
+      return fs.readFileSync(this.tempKeyPath);
+    }
+
+    // Fall back to SSH_KEY file path (for local development)
+    if (process.env.SSH_KEY) {
+      logger.debug('Using SSH key from file path');
+      const keyPath = process.env.SSH_KEY.replace('$HOME', process.env.HOME);
+      return fs.readFileSync(keyPath);
+    }
+
+    throw new Error('SSH key not configured. Set either SSH_KEY_CONTENT (for Railway) or SSH_KEY (for local)');
   }
 
   /**
@@ -21,7 +57,7 @@ class Database {
         host: process.env.SSH_HOST,
         port: parseInt(process.env.SSH_PORT) || 22,
         username: process.env.SSH_USER,
-        privateKey: fs.readFileSync(process.env.SSH_KEY.replace('$HOME', process.env.HOME)),
+        privateKey: this.getSSHPrivateKey(),
       };
 
       const tunnelOptions = {
@@ -281,6 +317,12 @@ class Database {
         this.tunnel.server.close();
         this.tunnel.conn.end();
         logger.info('SSH tunnel closed');
+      }
+
+      // Clean up temporary SSH key file if it exists
+      if (this.tempKeyPath && fs.existsSync(this.tempKeyPath)) {
+        fs.unlinkSync(this.tempKeyPath);
+        logger.debug('Temporary SSH key file removed');
       }
     } catch (error) {
       logger.error('Error during disconnect', { error: error.message });

@@ -1,0 +1,7 @@
+# Railway Cron Configuration
+# Run the conversion sync daily at 2 AM UTC (9 PM EST / 8 PM CST)
+
+jobs:
+  - name: daily-conversion-sync
+    schedule: "0 2 * * *"
+    command: "node src/index.js"
