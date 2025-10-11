@@ -1,6 +1,6 @@
 const mysql = require('mysql2/promise');
 const { createTunnel } = require('tunnel-ssh');
-const { parseKey } = require('ssh2');
+const { utils } = require('ssh2');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -31,7 +31,7 @@ class Database {
       }
 
       // Parse the key to ensure it's in a compatible format
-      const parsed = parseKey(keyContent);
+      const parsed = utils.parseKey(keyContent);
       if (parsed instanceof Error) {
         throw new Error(`Failed to parse SSH key: ${parsed.message}`);
       }
