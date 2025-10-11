@@ -69,8 +69,11 @@ class ActiveCampaignClient {
       const validContactIds = new Set();
       let offset = 0;
       const batchSize = 100;
+      let batchCount = 0;
 
       while (true) {
+        logger.info(`Phase 1 progress: Fetching batch at offset ${offset}...`);
+
         const listResponse = await this.client.get('/api/3/contactLists', {
           params: {
             'filters[list]': this.listId,
@@ -81,8 +84,12 @@ class ActiveCampaignClient {
         });
 
         const contactListRecords = listResponse.data.contactLists || [];
+        batchCount++;
+
+        logger.info(`Phase 1 progress: Batch ${batchCount} returned ${contactListRecords.length} contactList records (total IDs: ${validContactIds.size})`);
 
         if (contactListRecords.length === 0) {
+          logger.info('Phase 1 progress: No more records found, completing Phase 1');
           break;
         }
 
@@ -94,6 +101,7 @@ class ActiveCampaignClient {
         offset += batchSize;
 
         if (contactListRecords.length < batchSize) {
+          logger.info(`Phase 1 progress: Final batch complete (${contactListRecords.length} < ${batchSize})`);
           break;
         }
       }
