@@ -187,7 +187,80 @@ class GoogleAdsClient {
   }
 
   /**
+   * Upload conversion adjustment (restatement) for changed values
+   * @param {Object} buyer - Buyer with changed conversion value
+   * @returns {Object} Upload result
+   */
+  async uploadConversionAdjustment(buyer) {
+    try {
+      if (!this.conversionActionId) {
+        throw new Error('GOOGLE_ADS_CONVERSION_ACTION_ID not set in .env.');
+      }
+
+      // Build user identifiers - email is required for adjustments
+      const userIdentifiers = [
+        {
+          hashed_email: this.hashEmail(buyer.email),
+        },
+      ];
+
+      const adjustment = {
+        conversion_action: `customers/${this.customerId}/conversionActions/${this.conversionActionId}`,
+        adjustment_type: 'RESTATEMENT',
+        adjustment_date_time: new Date().toISOString(), // When the adjustment is made
+        conversion_date_time: new Date(buyer.date_added).toISOString(), // Original conversion time
+        restatement_value: {
+          adjusted_value: buyer.conversion_value,
+          currency_code: 'USD',
+        },
+        user_identifiers: userIdentifiers,
+      };
+
+      logger.debug('Uploading conversion adjustment', {
+        email: buyer.email,
+        previous_value: buyer.previous_value,
+        new_value: buyer.conversion_value,
+        change: buyer.conversion_value > buyer.previous_value ? 'increase' : 'decrease',
+        original_date: buyer.date_added,
+      });
+
+      const response = await this.customer.conversionAdjustments.uploadConversionAdjustments({
+        customer_id: this.customerId,
+        conversion_adjustments: [adjustment],
+        partial_failure: true,
+      });
+
+      return {
+        success: true,
+        buyer: buyer.email,
+        previous_value: buyer.previous_value,
+        new_value: buyer.conversion_value,
+        response,
+      };
+
+    } catch (error) {
+      const errorMessage = error.message || JSON.stringify(error, null, 2);
+
+      logger.error('Failed to upload conversion adjustment', {
+        email: buyer.email,
+        previous_value: buyer.previous_value,
+        new_value: buyer.conversion_value,
+        error: errorMessage,
+      });
+
+      return {
+        success: false,
+        buyer: buyer.email,
+        previous_value: buyer.previous_value,
+        new_value: buyer.conversion_value,
+        error: errorMessage,
+      };
+    }
+  }
+
+  /**
    * Upload enhanced conversions in batches with retry logic
+   * Handles both new conversions and adjustments
    * @param {Array} buyers - Array of buyers with conversion values
    * @param {number} batchSize - Number of conversions per batch
    * @param {number} maxRetries - Maximum retry attempts
@@ -210,7 +283,14 @@ class GoogleAdsClient {
         }
       }
 
-      logger.info(`Uploading ${buyers.length} conversions to Google Ads`, {
+      // Separate new buyers from value adjustments
+      const newBuyers = buyers.filter(b => !b.previous_value);
+      const adjustedBuyers = buyers.filter(b => b.previous_value);
+
+      logger.info(`Uploading conversions to Google Ads`, {
+        total: buyers.length,
+        new_conversions: newBuyers.length,
+        adjustments: adjustedBuyers.length,
         batch_size: batchSize,
         max_retries: maxRetries,
       });
@@ -219,44 +299,91 @@ class GoogleAdsClient {
         total: buyers.length,
         successful: 0,
         failed: 0,
+        new_conversions: 0,
+        adjustments_success: 0,
+        adjustments_failed: 0,
         with_gclid: buyers.filter(b => b.gclid).length,
         email_only: buyers.filter(b => !b.gclid).length,
         errors: [],
       };
 
-      // Process in batches
-      for (let i = 0; i < buyers.length; i += batchSize) {
-        const batch = buyers.slice(i, i + batchSize);
-        logger.info(`Processing batch ${Math.floor(i / batchSize) + 1} of ${Math.ceil(buyers.length / batchSize)}`);
+      // Process NEW conversions in batches
+      if (newBuyers.length > 0) {
+        logger.info(`Uploading ${newBuyers.length} new conversions`);
 
-        // Upload each conversion with retry logic
-        for (const buyer of batch) {
-          let attempt = 0;
-          let success = false;
+        for (let i = 0; i < newBuyers.length; i += batchSize) {
+          const batch = newBuyers.slice(i, i + batchSize);
+          logger.info(`Processing batch ${Math.floor(i / batchSize) + 1} of ${Math.ceil(newBuyers.length / batchSize)} (new conversions)`);
 
-          while (attempt < maxRetries && !success) {
-            attempt++;
+          for (const buyer of batch) {
+            let attempt = 0;
+            let success = false;
 
-            const result = await this.uploadConversion(buyer);
+            while (attempt < maxRetries && !success) {
+              attempt++;
 
-            if (result.success) {
-              results.successful++;
-              success = true;
-            } else {
-              if (attempt < maxRetries) {
-                const delay = Math.pow(2, attempt) * 1000; // Exponential backoff
-                logger.warn(`Retry attempt ${attempt} for ${buyer.email} after ${delay}ms`);
-                await new Promise(resolve => setTimeout(resolve, delay));
+              const result = await this.uploadConversion(buyer);
+
+              if (result.success) {
+                results.successful++;
+                results.new_conversions++;
+                success = true;
               } else {
-                results.failed++;
-                results.errors.push({
-                  email: buyer.email,
-                  error: result.error || 'Unknown error',
-                });
-                logger.error('Final failure after all retries', {
-                  email: buyer.email,
-                  error: result.error,
-                });
+                if (attempt < maxRetries) {
+                  const delay = Math.pow(2, attempt) * 1000;
+                  logger.warn(`Retry attempt ${attempt} for ${buyer.email} after ${delay}ms`);
+                  await new Promise(resolve => setTimeout(resolve, delay));
+                } else {
+                  results.failed++;
+                  results.errors.push({
+                    email: buyer.email,
+                    type: 'new_conversion',
+                    error: result.error || 'Unknown error',
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Process ADJUSTMENTS (value changes)
+      if (adjustedBuyers.length > 0) {
+        logger.info(`Uploading ${adjustedBuyers.length} conversion adjustments`);
+
+        for (let i = 0; i < adjustedBuyers.length; i += batchSize) {
+          const batch = adjustedBuyers.slice(i, i + batchSize);
+          logger.info(`Processing batch ${Math.floor(i / batchSize) + 1} of ${Math.ceil(adjustedBuyers.length / batchSize)} (adjustments)`);
+
+          for (const buyer of batch) {
+            let attempt = 0;
+            let success = false;
+
+            while (attempt < maxRetries && !success) {
+              attempt++;
+
+              const result = await this.uploadConversionAdjustment(buyer);
+
+              if (result.success) {
+                results.successful++;
+                results.adjustments_success++;
+                success = true;
+              } else {
+                if (attempt < maxRetries) {
+                  const delay = Math.pow(2, attempt) * 1000;
+                  logger.warn(`Retry adjustment attempt ${attempt} for ${buyer.email} after ${delay}ms`);
+                  await new Promise(resolve => setTimeout(resolve, delay));
+                } else {
+                  results.failed++;
+                  results.adjustments_failed++;
+                  results.errors.push({
+                    email: buyer.email,
+                    type: 'adjustment',
+                    previous_value: buyer.previous_value,
+                    new_value: buyer.conversion_value,
+                    error: result.error || 'Unknown error',
+                  });
+                }
               }
             }
           }
