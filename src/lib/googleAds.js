@@ -224,7 +224,7 @@ class GoogleAdsClient {
         original_date: buyer.date_added,
       });
 
-      const response = await this.customer.conversionAdjustments.uploadConversionAdjustments({
+      const response = await this.customer.conversionUploads.uploadConversionAdjustments({
         customer_id: this.customerId,
         conversion_adjustments: [adjustment],
         partial_failure: true,
