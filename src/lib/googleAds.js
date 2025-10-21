@@ -67,6 +67,19 @@ class GoogleAdsClient {
   }
 
   /**
+   * Get summary of available click identifiers for a buyer
+   * @param {Object} buyer
+   * @returns {string} Summary like "email+gclid+wbraid" or "email_only"
+   */
+  getIdentifierSummary(buyer) {
+    const ids = ['email'];
+    if (buyer.gclid) ids.push('gclid');
+    if (buyer.wbraid) ids.push('wbraid');
+    if (buyer.gbraid) ids.push('gbraid');
+    return ids.length > 1 ? ids.join('+') : 'email_only';
+  }
+
+  /**
    * List all conversion actions to help find the conversion action ID
    * @returns {Array} Conversion actions
    */
@@ -117,19 +130,12 @@ class GoogleAdsClient {
         throw new Error('GOOGLE_ADS_CONVERSION_ACTION_ID not set in .env. Run listConversionActions() first.');
       }
 
-      // Build user identifiers - always include email, add gclid if available
+      // Build user identifiers - always include email for enhanced conversions
       const userIdentifiers = [
         {
           hashed_email: this.hashEmail(buyer.email),
         },
       ];
-
-      // Add gclid if available (provides stronger matching)
-      if (buyer.gclid) {
-        userIdentifiers.push({
-          gclid: buyer.gclid,
-        });
-      }
 
       const conversion = {
         conversion_action: `customers/${this.customerId}/conversionActions/${this.conversionActionId}`,
@@ -139,15 +145,28 @@ class GoogleAdsClient {
         user_identifiers: userIdentifiers,
       };
 
+      // Add click identifiers if available (direct fields, not in user_identifiers)
+      // Google Ads supports multiple identifiers for maximum matching
+      if (buyer.gclid) {
+        conversion.gclid = buyer.gclid;
+      }
+      if (buyer.wbraid) {
+        conversion.wbraid = buyer.wbraid;
+      }
+      if (buyer.gbraid) {
+        conversion.gbraid = buyer.gbraid;
+      }
+
       logger.debug('Uploading conversion', {
         email: buyer.email,
-        gclid: buyer.gclid || 'not available',
+        gclid: buyer.gclid || 'none',
+        wbraid: buyer.wbraid || 'none',
+        gbraid: buyer.gbraid || 'none',
+        click_ids: this.getIdentifierSummary(buyer),
         value: buyer.conversion_value,
         date: buyer.date_added,
-        identifiers: userIdentifiers.length,
         customer_id: this.customerId,
         conversion_action_id: this.conversionActionId,
-        conversion_action_resource: conversion.conversion_action,
       });
 
       // Pass customer_id without dashes
@@ -162,6 +181,8 @@ class GoogleAdsClient {
         buyer: buyer.email,
         value: buyer.conversion_value,
         has_gclid: !!buyer.gclid,
+        has_wbraid: !!buyer.wbraid,
+        has_gbraid: !!buyer.gbraid,
         response,
       };
 
@@ -171,7 +192,9 @@ class GoogleAdsClient {
 
       logger.error('Failed to upload conversion', {
         email: buyer.email,
-        gclid: buyer.gclid || 'not available',
+        gclid: buyer.gclid || 'none',
+        wbraid: buyer.wbraid || 'none',
+        gbraid: buyer.gbraid || 'none',
         error: errorMessage,
         error_full: JSON.stringify(error, Object.getOwnPropertyNames(error), 2),
       });
@@ -181,6 +204,8 @@ class GoogleAdsClient {
         buyer: buyer.email,
         value: buyer.conversion_value,
         has_gclid: !!buyer.gclid,
+        has_wbraid: !!buyer.wbraid,
+        has_gbraid: !!buyer.gbraid,
         error: errorMessage,
       };
     }
@@ -303,7 +328,10 @@ class GoogleAdsClient {
         adjustments_success: 0,
         adjustments_failed: 0,
         with_gclid: buyers.filter(b => b.gclid).length,
-        email_only: buyers.filter(b => !b.gclid).length,
+        with_wbraid: buyers.filter(b => b.wbraid).length,
+        with_gbraid: buyers.filter(b => b.gbraid).length,
+        with_any_click_id: buyers.filter(b => b.gclid || b.wbraid || b.gbraid).length,
+        email_only: buyers.filter(b => !b.gclid && !b.wbraid && !b.gbraid).length,
         errors: [],
       };
 
@@ -410,7 +438,10 @@ class GoogleAdsClient {
     const summary = {
       total: buyers.length,
       with_gclid: buyers.filter(b => b.gclid).length,
-      email_only: buyers.filter(b => !b.gclid).length,
+      with_wbraid: buyers.filter(b => b.wbraid).length,
+      with_gbraid: buyers.filter(b => b.gbraid).length,
+      with_any_click_id: buyers.filter(b => b.gclid || b.wbraid || b.gbraid).length,
+      email_only: buyers.filter(b => !b.gclid && !b.wbraid && !b.gbraid).length,
       value_distribution: {},
     };
 
@@ -419,7 +450,10 @@ class GoogleAdsClient {
       summary.value_distribution[value] = (summary.value_distribution[value] || 0) + 1;
 
       logger.debug(`DRY RUN: ${buyer.email} = $${value}`, {
-        gclid: buyer.gclid || 'not available',
+        click_ids: this.getIdentifierSummary(buyer),
+        gclid: buyer.gclid || 'none',
+        wbraid: buyer.wbraid || 'none',
+        gbraid: buyer.gbraid || 'none',
         inquiry_count: buyer.inquiry_count,
         has_loi: buyer.has_loi,
         days_since_added: Math.ceil((new Date() - new Date(buyer.date_added)) / (1000 * 60 * 60 * 24)),
@@ -434,6 +468,9 @@ class GoogleAdsClient {
       failed: 0,
       dry_run: true,
       with_gclid: summary.with_gclid,
+      with_wbraid: summary.with_wbraid,
+      with_gbraid: summary.with_gbraid,
+      with_any_click_id: summary.with_any_click_id,
       email_only: summary.email_only,
       summary,
     };

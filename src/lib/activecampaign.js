@@ -98,19 +98,37 @@ class ActiveCampaignClient {
 
         // Process each contact
         for (const contact of contacts) {
-          // Extract gclid from fieldValues if it exists
+          // Extract click identifiers from fieldValues if they exist
           let gclid = null;
+          let wbraid = null;
+          let gbraid = null;
 
           if (contact.fieldValues && Array.isArray(contact.fieldValues)) {
+            // Extract GCLID
             const gclidField = contact.fieldValues.find(fv =>
               fv.field && (
                 fv.field.toLowerCase().includes('gclid') ||
                 fv.value?.match(/^Gclid[A-Za-z0-9_-]+$/)
               )
             );
-
             if (gclidField && gclidField.value) {
               gclid = gclidField.value;
+            }
+
+            // Extract WBRAID (iOS Safari web conversions)
+            const wbraidField = contact.fieldValues.find(fv =>
+              fv.field && fv.field.toLowerCase().includes('wbraid')
+            );
+            if (wbraidField && wbraidField.value) {
+              wbraid = wbraidField.value;
+            }
+
+            // Extract GBRAID (iOS app-to-web conversions)
+            const gbraidField = contact.fieldValues.find(fv =>
+              fv.field && fv.field.toLowerCase().includes('gbraid')
+            );
+            if (gbraidField && gbraidField.value) {
+              gbraid = gbraidField.value;
             }
           }
 
@@ -119,6 +137,8 @@ class ActiveCampaignClient {
             date_added: contact.cdate,
             ac_contact_id: contact.id,
             gclid: gclid,
+            wbraid: wbraid,
+            gbraid: gbraid,
           });
 
           totalFetched++;
@@ -130,9 +150,13 @@ class ActiveCampaignClient {
 
           // Stop if we've reached the test limit
           if (limit > 0 && buyers.length >= limit) {
-            logger.info(`Reached test limit of ${limit} buyers`, {
+            const stats = {
               with_gclid: buyers.filter(b => b.gclid).length,
-            });
+              with_wbraid: buyers.filter(b => b.wbraid).length,
+              with_gbraid: buyers.filter(b => b.gbraid).length,
+              with_any_id: buyers.filter(b => b.gclid || b.wbraid || b.gbraid).length,
+            };
+            logger.info(`Reached test limit of ${limit} buyers`, stats);
             return buyers;
           }
         }
@@ -146,9 +170,16 @@ class ActiveCampaignClient {
       }
 
       const gclidCount = buyers.filter(b => b.gclid).length;
+      const wbraidCount = buyers.filter(b => b.wbraid).length;
+      const gbraidCount = buyers.filter(b => b.gbraid).length;
+      const anyIdCount = buyers.filter(b => b.gclid || b.wbraid || b.gbraid).length;
+
       logger.info(`Fetched ${buyers.length} total buyer contacts from list ${this.listId}`, {
         with_gclid: gclidCount,
-        without_gclid: buyers.length - gclidCount,
+        with_wbraid: wbraidCount,
+        with_gbraid: gbraidCount,
+        with_any_click_id: anyIdCount,
+        email_only: buyers.length - anyIdCount,
         sample_emails: buyers.slice(0, 3).map(b => b.email),
       });
 

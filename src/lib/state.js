@@ -147,6 +147,9 @@ class StateManager {
         has_loi: buyer.has_loi,
         loi_date: buyer.loi_date,
         last_upload_date: new Date().toISOString(),
+        gclid: buyer.gclid || null,
+        wbraid: buyer.wbraid || null,
+        gbraid: buyer.gbraid || null,
       });
     }
 
