@@ -91,6 +91,7 @@ class ActiveCampaignClient {
         });
 
         const contacts = response.data.contacts || [];
+        const allFieldValues = response.data.fieldValues || [];
 
         if (contacts.length === 0) {
           break;
@@ -103,32 +104,29 @@ class ActiveCampaignClient {
           let wbraid = null;
           let gbraid = null;
 
-          if (contact.fieldValues && Array.isArray(contact.fieldValues)) {
-            // Extract GCLID
-            const gclidField = contact.fieldValues.find(fv =>
-              fv.field && (
-                fv.field.toLowerCase().includes('gclid') ||
-                fv.value?.match(/^Gclid[A-Za-z0-9_-]+$/)
-              )
+          // Get fieldValues for this specific contact
+          // fieldValues are at response.data.fieldValues, not on the contact object
+          const contactFieldValues = allFieldValues.filter(fv => fv.contact === contact.id);
+
+          if (contactFieldValues.length > 0) {
+            // Extract GCLID (Field ID 59)
+            const gclidField = contactFieldValues.find(fv =>
+              fv.field === '59' || (fv.value && fv.value.startsWith('Gclid'))
             );
-            if (gclidField && gclidField.value) {
+            if (gclidField && gclidField.value && gclidField.value !== 'NONE') {
               gclid = gclidField.value;
             }
 
-            // Extract WBRAID (iOS Safari web conversions)
-            const wbraidField = contact.fieldValues.find(fv =>
-              fv.field && fv.field.toLowerCase().includes('wbraid')
-            );
-            if (wbraidField && wbraidField.value) {
-              wbraid = wbraidField.value;
+            // Extract GBRAID (Field ID 64) - iOS app-to-web conversions
+            const gbraidField = contactFieldValues.find(fv => fv.field === '64');
+            if (gbraidField && gbraidField.value && gbraidField.value !== 'NONE') {
+              gbraid = gbraidField.value;
             }
 
-            // Extract GBRAID (iOS app-to-web conversions)
-            const gbraidField = contact.fieldValues.find(fv =>
-              fv.field && fv.field.toLowerCase().includes('gbraid')
-            );
-            if (gbraidField && gbraidField.value) {
-              gbraid = gbraidField.value;
+            // Extract WBRAID (Field ID 66) - iOS Safari web conversions
+            const wbraidField = contactFieldValues.find(fv => fv.field === '66');
+            if (wbraidField && wbraidField.value && wbraidField.value !== 'NONE') {
+              wbraid = wbraidField.value;
             }
           }
 
