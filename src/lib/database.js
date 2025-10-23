@@ -159,53 +159,59 @@ class Database {
    */
   async getInquiryData(buyers) {
     try {
-      logger.info(`Fetching inquiry data for ${buyers.length} buyers`);
+      logger.info(`Fetching inquiry data (90-day window per buyer) for ${buyers.length} buyers`);
 
       if (buyers.length === 0) {
         return {};
       }
 
-      // Build query with date range per buyer
-      // For each buyer, get inquiries within 90 days of their date_added
+      // Compute counts strictly within [date_added, date_added + 90 days] per buyer
       const inquiryData = {};
+      const query = `
+        SELECT
+          ce.email,
+          COUNT(i.id) as inquiry_count,
+          MIN(i.created_at) as first_inquiry_date,
+          MAX(i.created_at) as most_recent_inquiry_date
+        FROM inquiries i
+        INNER JOIN contacts c ON i.contact_id = c.id
+        INNER JOIN contact_emails ce ON c.id = ce.contact_id
+        WHERE ce.email = ?
+          AND ce.is_primary = 1
+          AND i.created_at BETWEEN ? AND ?
+        GROUP BY ce.email
+      `;
 
-      // Process in batches to avoid huge queries
-      const batchSize = 100;
-      for (let i = 0; i < buyers.length; i += batchSize) {
-        const batch = buyers.slice(i, i + batchSize);
-        const emails = batch.map(b => b.email);
+      let idx = 0;
+      for (const buyer of buyers) {
+        const start = new Date(buyer.date_added);
+        const end = new Date(start);
+        end.setDate(end.getDate() + 90);
 
-        // Create placeholders for IN clause
-        const placeholders = emails.map(() => '?').join(',');
-
-        const query = `
-          SELECT
-            ce.email,
-            COUNT(i.id) as inquiry_count,
-            MIN(i.created_at) as first_inquiry_date,
-            MAX(i.created_at) as most_recent_inquiry_date
-          FROM inquiries i
-          INNER JOIN contacts c ON i.contact_id = c.id
-          INNER JOIN contact_emails ce ON c.id = ce.contact_id
-          WHERE ce.email IN (${placeholders})
-            AND ce.is_primary = 1
-          GROUP BY ce.email
-        `;
-
-        const [rows] = await this.connection.execute(query, emails);
-
-        for (const row of rows) {
-          inquiryData[row.email] = {
+        const params = [buyer.email, start.toISOString().slice(0, 19).replace('T', ' '), end.toISOString().slice(0, 19).replace('T', ' ')];
+        const [rows] = await this.connection.execute(query, params);
+        if (rows.length > 0) {
+          const row = rows[0];
+          inquiryData[buyer.email] = {
             inquiry_count: row.inquiry_count,
             first_inquiry_date: row.first_inquiry_date,
             most_recent_inquiry_date: row.most_recent_inquiry_date,
           };
+        } else {
+          inquiryData[buyer.email] = {
+            inquiry_count: 0,
+            first_inquiry_date: null,
+            most_recent_inquiry_date: null,
+          };
         }
 
-        logger.debug(`Processed inquiry batch ${i / batchSize + 1}`);
+        idx += 1;
+        if (idx % 100 === 0) {
+          logger.debug(`Processed inquiry windows for ${idx} buyers`);
+        }
       }
 
-      logger.info(`Found inquiry data for ${Object.keys(inquiryData).length} buyers`);
+      logger.info(`Found inquiry data for ${Object.keys(inquiryData).length} buyers (windowed)`);
       return inquiryData;
 
     } catch (error) {

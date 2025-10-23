@@ -18,6 +18,33 @@ class ActiveCampaignClient {
         'Content-Type': 'application/json',
       },
     });
+
+    this.fieldMap = null; // title (lowercase) -> id
+  }
+
+  /**
+   * Load and cache AC custom fields map (title -> id)
+   */
+  async loadFieldMap() {
+    if (this.fieldMap) return this.fieldMap;
+    try {
+      const res = await this.client.get('/api/3/fields', { params: { limit: 200 } });
+      const map = {};
+      for (const f of res.data.fields || []) {
+        if (f && f.title) {
+          map[f.title.toLowerCase()] = String(f.id);
+        }
+      }
+      this.fieldMap = map;
+      logger.info('Loaded ActiveCampaign field map', {
+        fields_known: ['gclid', 'wbraid', 'gbraid'].map(k => ({ k, id: map[k] || 'not_found' })),
+      });
+      return map;
+    } catch (err) {
+      logger.warn('Failed to load AC fields; falling back to hardcoded IDs', { error: err.message });
+      this.fieldMap = {};
+      return this.fieldMap;
+    }
   }
 
   /**
@@ -78,6 +105,12 @@ class ActiveCampaignClient {
         attribution_window: '90 days'
       });
 
+      // Ensure we know field IDs
+      const fields = await this.loadFieldMap();
+      const gclidId = fields['gclid'] || '59';
+      const gbraidId = fields['gbraid'] || '64';
+      const wbraidId = fields['wbraid'] || '66';
+
       while (true) {
         const response = await this.client.get('/api/3/contacts', {
           params: {
@@ -109,22 +142,20 @@ class ActiveCampaignClient {
           const contactFieldValues = allFieldValues.filter(fv => fv.contact === contact.id);
 
           if (contactFieldValues.length > 0) {
-            // Extract GCLID (Field ID 59)
-            const gclidField = contactFieldValues.find(fv =>
-              fv.field === '59' || (fv.value && fv.value.startsWith('Gclid'))
-            );
+            // Extract GCLID
+            const gclidField = contactFieldValues.find(fv => fv.field === gclidId);
             if (gclidField && gclidField.value && gclidField.value !== 'NONE') {
               gclid = gclidField.value;
             }
 
-            // Extract GBRAID (Field ID 64) - iOS app-to-web conversions
-            const gbraidField = contactFieldValues.find(fv => fv.field === '64');
+            // Extract GBRAID - iOS app-to-web conversions
+            const gbraidField = contactFieldValues.find(fv => fv.field === gbraidId);
             if (gbraidField && gbraidField.value && gbraidField.value !== 'NONE') {
               gbraid = gbraidField.value;
             }
 
-            // Extract WBRAID (Field ID 66) - iOS Safari web conversions
-            const wbraidField = contactFieldValues.find(fv => fv.field === '66');
+            // Extract WBRAID - iOS Safari web conversions
+            const wbraidField = contactFieldValues.find(fv => fv.field === wbraidId);
             if (wbraidField && wbraidField.value && wbraidField.value !== 'NONE') {
               wbraid = wbraidField.value;
             }

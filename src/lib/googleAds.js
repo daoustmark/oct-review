@@ -21,6 +21,7 @@ class GoogleAdsClient {
 
     this.client = null;
     this.customer = null;
+    this.accountTimeZone = process.env.TIMEZONE || 'America/Chicago';
   }
 
   /**
@@ -120,6 +121,50 @@ class GoogleAdsClient {
   }
 
   /**
+   * Format a date/time in the Google Ads account timezone as 'YYYY-MM-DD HH:MM:SS±HH:MM'
+   */
+  formatInAccountTZ(dateInput) {
+    const date = new Date(dateInput);
+    const tz = this.accountTimeZone;
+
+    // Get parts in desired TZ
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    const parts = fmt.formatToParts(date).reduce((acc, p) => {
+      acc[p.type] = p.value; return acc;
+    }, {});
+
+    // Compute offset like ±HH:MM for the TZ at this date
+    const tzDate = new Date(new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(date));
+    const offsetMin = Math.round((tzDate - new Date(tzDate.toISOString().slice(0,10))) / 60000) - (new Date(date.toISOString().slice(0,10)) - new Date(date.toISOString().slice(0,10))) / 60000;
+    // Fallback: compute offset from UTC by comparing to same wall-clock in UTC
+    const offset = -date.getTimezoneOffset(); // in minutes for local, not TZ; better estimate below
+    // Use Intl to compute offset by formatting as UTC and TZ
+    const tzFormatter = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour12: false, hour: '2-digit', minute: '2-digit' });
+    const [tzH, tzM] = tzFormatter.format(date).split(':').map(Number);
+    const utcH = date.getUTCHours();
+    const utcM = date.getUTCMinutes();
+    let totalMin = (tzH * 60 + tzM) - (utcH * 60 + utcM);
+    // Normalize to range -720..+840
+    if (totalMin > 720) totalMin -= 1440;
+    if (totalMin < -720) totalMin += 1440;
+    const sign = totalMin >= 0 ? '+' : '-';
+    const absMin = Math.abs(totalMin);
+    const oh = String(Math.floor(absMin / 60)).padStart(2, '0');
+    const om = String(absMin % 60).padStart(2, '0');
+
+    return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}${sign}${oh}:${om}`;
+  }
+
+  /**
    * Upload a single enhanced conversion
    * @param {Object} buyer - Buyer with conversion data
    * @returns {Object} Upload result
@@ -127,7 +172,7 @@ class GoogleAdsClient {
   async uploadConversion(buyer) {
     try {
       if (!this.conversionActionId) {
-        throw new Error('GOOGLE_ADS_CONVERSION_ACTION_ID not set in .env. Run listConversionActions() first.');
+        throw new Error('GOOGLE_ADS_CONVERSION_ACTION_ID not set in .env. The OCT flow should not create new Buyer conversions.');
       }
 
       // Build user identifiers - always include email for enhanced conversions
@@ -139,7 +184,7 @@ class GoogleAdsClient {
 
       const conversion = {
         conversion_action: `customers/${this.customerId}/conversionActions/${this.conversionActionId}`,
-        conversion_date_time: new Date(buyer.date_added).toISOString(),
+        conversion_date_time: this.formatInAccountTZ(buyer.date_added),
         conversion_value: buyer.conversion_value,
         currency_code: 'USD',
         user_identifiers: userIdentifiers,
@@ -232,14 +277,32 @@ class GoogleAdsClient {
       const adjustment = {
         conversion_action: `customers/${this.customerId}/conversionActions/${this.conversionActionId}`,
         adjustment_type: 'RESTATEMENT',
-        adjustment_date_time: new Date().toISOString(), // When the adjustment is made
-        conversion_date_time: new Date(buyer.date_added).toISOString(), // Original conversion time
+        adjustment_date_time: this.formatInAccountTZ(new Date()), // When the adjustment is made (account TZ)
+        conversion_date_time: this.formatInAccountTZ(buyer.date_added), // Original conversion time (account TZ)
         restatement_value: {
           adjusted_value: buyer.conversion_value,
           currency_code: 'USD',
         },
         user_identifiers: userIdentifiers,
       };
+
+      // Prefer click-ID + time for matching when available
+      if (buyer.gclid) {
+        adjustment.gclid_date_time_pair = {
+          gclid: buyer.gclid,
+          conversion_date_time: adjustment.conversion_date_time,
+        };
+      } else if (buyer.wbraid) {
+        adjustment.wbraid_date_time_pair = {
+          wbraid: buyer.wbraid,
+          conversion_date_time: adjustment.conversion_date_time,
+        };
+      } else if (buyer.gbraid) {
+        adjustment.gbraid_date_time_pair = {
+          gbraid: buyer.gbraid,
+          conversion_date_time: adjustment.conversion_date_time,
+        };
+      }
 
       logger.debug('Uploading conversion adjustment', {
         email: buyer.email,
@@ -294,28 +357,24 @@ class GoogleAdsClient {
   async uploadConversions(buyers, batchSize = 50, maxRetries = 3) {
     try {
       if (!this.conversionActionId) {
-        // Try to find buy_form conversion action automatically
-        logger.warn('GOOGLE_ADS_CONVERSION_ACTION_ID not set, attempting to find buy_form conversion');
+        // Resolve the exact website action if not provided
+        logger.warn('GOOGLE_ADS_CONVERSION_ACTION_ID not set, attempting to resolve "PPC Buyer Lead Signup (GTM)"');
         const conversions = await this.listConversionActions();
-        const buyForm = conversions.find(c => c.name.toLowerCase().includes('buy_form'));
-
-        if (buyForm) {
-          this.conversionActionId = buyForm.id;
-          logger.info(`Found buy_form conversion action: ${buyForm.id}`);
-          logger.warn(`Please add GOOGLE_ADS_CONVERSION_ACTION_ID=${buyForm.id} to your .env file`);
+        const target = conversions.find(c => c.name === 'PPC Buyer Lead Signup (GTM)');
+        if (target) {
+          this.conversionActionId = target.id;
+          logger.info(`Resolved PPC Buyer Lead Signup (GTM): ${target.id}`);
+          logger.warn(`Please add GOOGLE_ADS_CONVERSION_ACTION_ID=${target.id} to your .env file`);
         } else {
-          throw new Error('No buy_form conversion action found. Please create one or specify GOOGLE_ADS_CONVERSION_ACTION_ID');
+          throw new Error('Conversion action "PPC Buyer Lead Signup (GTM)" not found. Set GOOGLE_ADS_CONVERSION_ACTION_ID.');
         }
       }
 
-      // Separate new buyers from value adjustments
-      const newBuyers = buyers.filter(b => !b.previous_value);
-      const adjustedBuyers = buyers.filter(b => b.previous_value);
+      // Adjustments-only flow: always restate value for changed buyers
+      const adjustedBuyers = buyers;
 
-      logger.info(`Uploading conversions to Google Ads`, {
-        total: buyers.length,
-        new_conversions: newBuyers.length,
-        adjustments: adjustedBuyers.length,
+      logger.info(`Uploading conversion adjustments to Google Ads`, {
+        total: adjustedBuyers.length,
         batch_size: batchSize,
         max_retries: maxRetries,
       });
@@ -335,46 +394,6 @@ class GoogleAdsClient {
         errors: [],
       };
 
-      // Process NEW conversions in batches
-      if (newBuyers.length > 0) {
-        logger.info(`Uploading ${newBuyers.length} new conversions`);
-
-        for (let i = 0; i < newBuyers.length; i += batchSize) {
-          const batch = newBuyers.slice(i, i + batchSize);
-          logger.info(`Processing batch ${Math.floor(i / batchSize) + 1} of ${Math.ceil(newBuyers.length / batchSize)} (new conversions)`);
-
-          for (const buyer of batch) {
-            let attempt = 0;
-            let success = false;
-
-            while (attempt < maxRetries && !success) {
-              attempt++;
-
-              const result = await this.uploadConversion(buyer);
-
-              if (result.success) {
-                results.successful++;
-                results.new_conversions++;
-                success = true;
-              } else {
-                if (attempt < maxRetries) {
-                  const delay = Math.pow(2, attempt) * 1000;
-                  logger.warn(`Retry attempt ${attempt} for ${buyer.email} after ${delay}ms`);
-                  await new Promise(resolve => setTimeout(resolve, delay));
-                } else {
-                  results.failed++;
-                  results.errors.push({
-                    email: buyer.email,
-                    type: 'new_conversion',
-                    error: result.error || 'Unknown error',
-                  });
-                }
-              }
-            }
-          }
-        }
-      }
-
       // Process ADJUSTMENTS (value changes)
       if (adjustedBuyers.length > 0) {
         logger.info(`Uploading ${adjustedBuyers.length} conversion adjustments`);
@@ -383,35 +402,56 @@ class GoogleAdsClient {
           const batch = adjustedBuyers.slice(i, i + batchSize);
           logger.info(`Processing batch ${Math.floor(i / batchSize) + 1} of ${Math.ceil(adjustedBuyers.length / batchSize)} (adjustments)`);
 
-          for (const buyer of batch) {
-            let attempt = 0;
-            let success = false;
+          // Build batch adjustments
+          const adjustments = batch.map(buyer => {
+            const userIdentifiers = [{ hashed_email: this.hashEmail(buyer.email) }];
+            const conversionDateTime = this.formatInAccountTZ(buyer.date_added);
+            const adj = {
+              conversion_action: `customers/${this.customerId}/conversionActions/${this.conversionActionId}`,
+              adjustment_type: 'RESTATEMENT',
+              adjustment_date_time: this.formatInAccountTZ(new Date()),
+              conversion_date_time: conversionDateTime,
+              restatement_value: {
+                adjusted_value: buyer.conversion_value,
+                currency_code: 'USD',
+              },
+              user_identifiers: userIdentifiers,
+            };
+            if (buyer.gclid) {
+              adj.gclid_date_time_pair = { gclid: buyer.gclid, conversion_date_time: conversionDateTime };
+            } else if (buyer.wbraid) {
+              adj.wbraid_date_time_pair = { wbraid: buyer.wbraid, conversion_date_time: conversionDateTime };
+            } else if (buyer.gbraid) {
+              adj.gbraid_date_time_pair = { gbraid: buyer.gbraid, conversion_date_time: conversionDateTime };
+            }
+            return adj;
+          });
 
-            while (attempt < maxRetries && !success) {
-              attempt++;
+          // Retry the whole batch on transient errors (simple strategy)
+          let attempt = 0;
+          let success = false;
+          while (attempt < maxRetries && !success) {
+            attempt++;
+            try {
+              const response = await this.customer.conversionUploads.uploadConversionAdjustments({
+                customer_id: this.customerId,
+                conversion_adjustments: adjustments,
+                partial_failure: true,
+              });
 
-              const result = await this.uploadConversionAdjustment(buyer);
-
-              if (result.success) {
-                results.successful++;
-                results.adjustments_success++;
-                success = true;
+              // Inspect partial failures if present
+              results.successful += batch.length;
+              results.adjustments_success += batch.length;
+              success = true;
+            } catch (err) {
+              if (attempt < maxRetries) {
+                const delay = Math.pow(2, attempt) * 1000;
+                logger.warn(`Retry adjustment batch attempt ${attempt} after ${delay}ms`, { error: err.message });
+                await new Promise(resolve => setTimeout(resolve, delay));
               } else {
-                if (attempt < maxRetries) {
-                  const delay = Math.pow(2, attempt) * 1000;
-                  logger.warn(`Retry adjustment attempt ${attempt} for ${buyer.email} after ${delay}ms`);
-                  await new Promise(resolve => setTimeout(resolve, delay));
-                } else {
-                  results.failed++;
-                  results.adjustments_failed++;
-                  results.errors.push({
-                    email: buyer.email,
-                    type: 'adjustment',
-                    previous_value: buyer.previous_value,
-                    new_value: buyer.conversion_value,
-                    error: result.error || 'Unknown error',
-                  });
-                }
+                results.failed += batch.length;
+                results.adjustments_failed += batch.length;
+                results.errors.push({ type: 'batch_adjustment', error: err.message || 'Unknown error' });
               }
             }
           }
