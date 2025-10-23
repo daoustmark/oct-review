@@ -312,7 +312,7 @@ class GoogleAdsClient {
         original_date: buyer.date_added,
       });
 
-      const response = await this.customer.conversionUploads.uploadConversionAdjustments({
+      const response = await this.customer.conversionAdjustmentUploads.uploadConversionAdjustments({
         customer_id: this.customerId,
         conversion_adjustments: [adjustment],
         partial_failure: true,
@@ -433,7 +433,7 @@ class GoogleAdsClient {
           while (attempt < maxRetries && !success) {
             attempt++;
             try {
-              const response = await this.customer.conversionUploads.uploadConversionAdjustments({
+              const response = await this.customer.conversionAdjustmentUploads.uploadConversionAdjustments({
                 customer_id: this.customerId,
                 conversion_adjustments: adjustments,
                 partial_failure: true,
