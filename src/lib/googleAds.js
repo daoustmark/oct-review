@@ -440,8 +440,40 @@ class GoogleAdsClient {
               });
 
               // Inspect partial failures if present
-              results.successful += batch.length;
-              results.adjustments_success += batch.length;
+              if (response.partial_failure_error) {
+                // API returned partial failures - log details
+                logger.error('Conversion adjustment batch had partial failures', {
+                  batch_size: batch.length,
+                  error_code: response.partial_failure_error.code,
+                  error_message: response.partial_failure_error.message,
+                });
+
+                // Try to decode error details if available
+                if (response.partial_failure_error.details && response.partial_failure_error.details.length > 0) {
+                  for (const detail of response.partial_failure_error.details) {
+                    if (detail.value && Buffer.isBuffer(detail.value)) {
+                      const decoded = detail.value.toString('utf8');
+                      logger.error('Partial failure detail', {
+                        type_url: detail.type_url,
+                        decoded_message: decoded.match(/[A-Za-z0-9 _.,!?'-]+/g)?.join(' ') || 'Could not decode',
+                      });
+                    }
+                  }
+                }
+
+                // All items in batch failed
+                results.failed += batch.length;
+                results.adjustments_failed += batch.length;
+                results.errors.push({
+                  type: 'batch_adjustment_partial_failure',
+                  error: response.partial_failure_error.message || 'Partial failure',
+                  batch_size: batch.length,
+                });
+              } else {
+                // Success - no partial failures
+                results.successful += batch.length;
+                results.adjustments_success += batch.length;
+              }
               success = true;
             } catch (err) {
               if (attempt < maxRetries) {
