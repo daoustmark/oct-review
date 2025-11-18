@@ -190,16 +190,23 @@ class GoogleAdsClient {
         user_identifiers: userIdentifiers,
       };
 
+      // Add transaction ID (order_id) if available
+      const hasValidTxnId = buyer.ads_txn_id &&
+                           buyer.ads_txn_id.toLowerCase() !== 'none' &&
+                           buyer.ads_txn_id.trim() !== '';
+      if (hasValidTxnId) {
+        conversion.order_id = buyer.ads_txn_id;
+      }
+
       // Add click identifiers if available (direct fields, not in user_identifiers)
-      // Google Ads supports multiple identifiers for maximum matching
+      // IMPORTANT: Only send ONE click identifier (Google Ads requirement)
+      // Priority: GCLID > GBRAID > WBRAID (desktop/Android > iOS app > iOS web)
       if (buyer.gclid) {
         conversion.gclid = buyer.gclid;
-      }
-      if (buyer.wbraid) {
-        conversion.wbraid = buyer.wbraid;
-      }
-      if (buyer.gbraid) {
+      } else if (buyer.gbraid) {
         conversion.gbraid = buyer.gbraid;
+      } else if (buyer.wbraid) {
+        conversion.wbraid = buyer.wbraid;
       }
 
       logger.debug('Uploading conversion', {
@@ -268,12 +275,6 @@ class GoogleAdsClient {
       }
 
       // Build user identifiers - email is required for adjustments
-      const userIdentifiers = [
-        {
-          hashed_email: this.hashEmail(buyer.email),
-        },
-      ];
-
       const adjustment = {
         conversion_action: `customers/${this.customerId}/conversionActions/${this.conversionActionId}`,
         adjustment_type: 'RESTATEMENT',
@@ -283,25 +284,51 @@ class GoogleAdsClient {
           adjusted_value: buyer.conversion_value,
           currency_code: 'USD',
         },
-        user_identifiers: userIdentifiers,
       };
 
-      // Prefer click-ID + time for matching when available
-      if (buyer.gclid) {
-        adjustment.gclid_date_time_pair = {
-          gclid: buyer.gclid,
-          conversion_date_time: adjustment.conversion_date_time,
-        };
-      } else if (buyer.wbraid) {
-        adjustment.wbraid_date_time_pair = {
-          wbraid: buyer.wbraid,
-          conversion_date_time: adjustment.conversion_date_time,
-        };
-      } else if (buyer.gbraid) {
-        adjustment.gbraid_date_time_pair = {
-          gbraid: buyer.gbraid,
-          conversion_date_time: adjustment.conversion_date_time,
-        };
+      // For conversion adjustments, you MUST use order_id OR click-ID pairs
+      // user_identifiers (hashed email) is NOT allowed for adjustments
+      // IMPORTANT: Use EITHER order_id OR click-ID pairs, not both
+
+      // Check what identifiers we have
+      const hasValidTxnId = buyer.ads_txn_id &&
+                           buyer.ads_txn_id.toLowerCase() !== 'none' &&
+                           buyer.ads_txn_id !== 'undefined' &&
+                           buyer.ads_txn_id !== 'null' &&
+                           buyer.ads_txn_id.trim() !== '';
+
+      const hasClickId = buyer.gclid || buyer.gbraid || buyer.wbraid;
+
+      // Priority: Transaction ID > Click ID
+      if (hasValidTxnId) {
+        // Use transaction ID (preferred method for WEBPAGE conversions)
+        adjustment.order_id = buyer.ads_txn_id;
+      } else if (hasClickId) {
+        // Use click-ID + time pairs as fallback
+        // IMPORTANT: Only send ONE click identifier
+        // Priority: GCLID > GBRAID > WBRAID (desktop/Android > iOS app > iOS web)
+        if (buyer.gclid) {
+          adjustment.gclid_date_time_pair = {
+            gclid: buyer.gclid,
+            conversion_date_time: adjustment.conversion_date_time,
+          };
+        } else if (buyer.gbraid) {
+          adjustment.gbraid_date_time_pair = {
+            gbraid: buyer.gbraid,
+            conversion_date_time: adjustment.conversion_date_time,
+          };
+        } else if (buyer.wbraid) {
+          adjustment.wbraid_date_time_pair = {
+            wbraid: buyer.wbraid,
+            conversion_date_time: adjustment.conversion_date_time,
+          };
+        }
+      } else {
+        // No valid identifier - this will fail
+        // But we include user_identifiers so Google can give us a better error message
+        adjustment.user_identifiers = [{
+          hashed_email: this.hashEmail(buyer.email),
+        }];
       }
 
       logger.debug('Uploading conversion adjustment', {
@@ -310,6 +337,10 @@ class GoogleAdsClient {
         new_value: buyer.conversion_value,
         change: buyer.conversion_value > buyer.previous_value ? 'increase' : 'decrease',
         original_date: buyer.date_added,
+        has_gclid: !!buyer.gclid,
+        has_wbraid: !!buyer.wbraid,
+        has_gbraid: !!buyer.gbraid,
+        has_ads_txn_id: !!buyer.ads_txn_id,
       });
 
       const response = await this.customer.conversionAdjustmentUploads.uploadConversionAdjustments({
@@ -347,6 +378,27 @@ class GoogleAdsClient {
   }
 
   /**
+   * Check if a buyer has valid identifiers for conversion upload
+   * @param {Object} buyer
+   * @returns {boolean}
+   */
+  hasValidIdentifiers(buyer) {
+    // For WEBPAGE conversion actions, ONLY transaction IDs work for adjustments
+    // Click ID pairs (GCLID/GBRAID/WBRAID) are NOT supported for WEBPAGE adjustments
+    // This is a Google Ads API limitation for the conversion action type
+
+    // Check for valid transaction ID
+    const hasValidTxnId = buyer.ads_txn_id &&
+                         buyer.ads_txn_id.toLowerCase() !== 'none' &&
+                         buyer.ads_txn_id !== 'undefined' &&
+                         buyer.ads_txn_id !== 'null' &&
+                         buyer.ads_txn_id.trim() !== '';
+
+    // ONLY accept transaction IDs for WEBPAGE conversion adjustments
+    return hasValidTxnId;
+  }
+
+  /**
    * Upload enhanced conversions in batches with retry logic
    * Handles both new conversions and adjustments
    * @param {Array} buyers - Array of buyers with conversion values
@@ -370,8 +422,34 @@ class GoogleAdsClient {
         }
       }
 
+      // Filter buyers to only those with valid identifiers
+      const buyersWithIdentifiers = buyers.filter(b => this.hasValidIdentifiers(b));
+      const buyersWithoutIdentifiers = buyers.filter(b => !this.hasValidIdentifiers(b));
+
+      if (buyersWithoutIdentifiers.length > 0) {
+        logger.warn(`Skipping ${buyersWithoutIdentifiers.length} buyers without valid identifiers (no transaction ID or click ID)`, {
+          skipped_count: buyersWithoutIdentifiers.length,
+          total_count: buyers.length,
+          sample_emails: buyersWithoutIdentifiers.slice(0, 5).map(b => b.email),
+        });
+      }
+
+      if (buyersWithIdentifiers.length === 0) {
+        logger.warn('No buyers with valid identifiers to upload');
+        return {
+          total: buyers.length,
+          successful: 0,
+          failed: 0,
+          skipped: buyersWithoutIdentifiers.length,
+          new_conversions: 0,
+          adjustments_success: 0,
+          adjustments_failed: 0,
+          errors: ['No buyers with valid identifiers (transaction ID or click ID required)'],
+        };
+      }
+
       // Adjustments-only flow: always restate value for changed buyers
-      const adjustedBuyers = buyers;
+      const adjustedBuyers = buyersWithIdentifiers;
 
       logger.info(`Uploading conversion adjustments to Google Ads`, {
         total: adjustedBuyers.length,
@@ -383,14 +461,16 @@ class GoogleAdsClient {
         total: buyers.length,
         successful: 0,
         failed: 0,
+        skipped: buyersWithoutIdentifiers.length,
         new_conversions: 0,
         adjustments_success: 0,
         adjustments_failed: 0,
-        with_gclid: buyers.filter(b => b.gclid).length,
-        with_wbraid: buyers.filter(b => b.wbraid).length,
-        with_gbraid: buyers.filter(b => b.gbraid).length,
-        with_any_click_id: buyers.filter(b => b.gclid || b.wbraid || b.gbraid).length,
-        email_only: buyers.filter(b => !b.gclid && !b.wbraid && !b.gbraid).length,
+        with_gclid: buyersWithIdentifiers.filter(b => b.gclid).length,
+        with_wbraid: buyersWithIdentifiers.filter(b => b.wbraid).length,
+        with_gbraid: buyersWithIdentifiers.filter(b => b.gbraid).length,
+        with_any_click_id: buyersWithIdentifiers.filter(b => b.gclid || b.wbraid || b.gbraid).length,
+        with_ads_txn_id: buyersWithIdentifiers.filter(b => b.ads_txn_id && b.ads_txn_id.toLowerCase() !== 'none' && b.ads_txn_id.trim() !== '').length,
+        email_only: buyersWithoutIdentifiers.length,
         errors: [],
       };
 
@@ -404,27 +484,61 @@ class GoogleAdsClient {
 
           // Build batch adjustments
           const adjustments = batch.map(buyer => {
-            const userIdentifiers = [{ hashed_email: this.hashEmail(buyer.email) }];
             const conversionDateTime = this.formatInAccountTZ(buyer.date_added);
+
+            // Base adjustment structure (without conversion_date_time yet)
             const adj = {
               conversion_action: `customers/${this.customerId}/conversionActions/${this.conversionActionId}`,
               adjustment_type: 'RESTATEMENT',
               adjustment_date_time: this.formatInAccountTZ(new Date()),
-              conversion_date_time: conversionDateTime,
               restatement_value: {
                 adjusted_value: buyer.conversion_value,
                 currency_code: 'USD',
               },
-              user_identifiers: userIdentifiers,
             };
-            if (buyer.gclid) {
-              adj.gclid_date_time_pair = { gclid: buyer.gclid, conversion_date_time: conversionDateTime };
-            } else if (buyer.wbraid) {
-              adj.wbraid_date_time_pair = { wbraid: buyer.wbraid, conversion_date_time: conversionDateTime };
-            } else if (buyer.gbraid) {
-              adj.gbraid_date_time_pair = { gbraid: buyer.gbraid, conversion_date_time: conversionDateTime };
+
+            // For conversion adjustments, MUST use order_id OR click-ID pairs
+            // user_identifiers (hashed email) is NOT allowed
+            // IMPORTANT: conversion_date_time placement depends on identifier type
+
+            // Check what identifiers we have
+            const hasValidTxnId = buyer.ads_txn_id &&
+                                 buyer.ads_txn_id.toLowerCase() !== 'none' &&
+                                 buyer.ads_txn_id !== 'undefined' &&
+                                 buyer.ads_txn_id !== 'null' &&
+                                 buyer.ads_txn_id.trim() !== '';
+
+            const hasClickId = buyer.gclid || buyer.gbraid || buyer.wbraid;
+
+            // Priority: Transaction ID > Click ID
+            if (hasValidTxnId) {
+              // Use transaction ID (preferred method for WEBPAGE conversions)
+              // For order_id: set conversion_date_time at top level
+              adj.order_id = buyer.ads_txn_id;
+              adj.conversion_date_time = conversionDateTime;
+            } else if (hasClickId) {
+              // Use click-ID + time pairs as fallback
+              // For click IDs: conversion_date_time goes INSIDE the pair, NOT at top level
+              // Priority: GCLID > GBRAID > WBRAID
+              if (buyer.gclid) {
+                adj.gclid_date_time_pair = { gclid: buyer.gclid, conversion_date_time: conversionDateTime };
+              } else if (buyer.gbraid) {
+                adj.gbraid_date_time_pair = { gbraid: buyer.gbraid, conversion_date_time: conversionDateTime };
+              } else if (buyer.wbraid) {
+                adj.wbraid_date_time_pair = { wbraid: buyer.wbraid, conversion_date_time: conversionDateTime };
+              }
+            } else {
+              // No valid identifier - will fail but provide error context
+              adj.user_identifiers = [{ hashed_email: this.hashEmail(buyer.email) }];
             }
+
             return adj;
+          });
+
+          // DEBUG: Log the exact payload structure being sent
+          logger.debug('Batch adjustments payload:', {
+            count: adjustments.length,
+            sample: adjustments[0],
           });
 
           // Retry the whole batch on transient errors (simple strategy)

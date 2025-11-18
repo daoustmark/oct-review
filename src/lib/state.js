@@ -150,6 +150,7 @@ class StateManager {
         gclid: buyer.gclid || null,
         wbraid: buyer.wbraid || null,
         gbraid: buyer.gbraid || null,
+        ads_txn_id: buyer.ads_txn_id || null,
       });
     }
 

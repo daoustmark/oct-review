@@ -104,12 +104,40 @@ async function main() {
           valueCounts[b.conversion_value] = (valueCounts[b.conversion_value] || 0) + 1;
         });
 
+        // Check identifier coverage
+        const withValidTxnId = changedBuyers.filter(b => {
+          return b.ads_txn_id &&
+                 b.ads_txn_id.toLowerCase() !== 'none' &&
+                 b.ads_txn_id !== 'undefined' &&
+                 b.ads_txn_id !== 'null' &&
+                 b.ads_txn_id.trim() !== '';
+        }).length;
+
+        const withClickId = changedBuyers.filter(b => b.gclid || b.gbraid || b.wbraid).length;
+        const withValidIdentifiers = changedBuyers.filter(b => {
+          const hasTxn = b.ads_txn_id &&
+                        b.ads_txn_id.toLowerCase() !== 'none' &&
+                        b.ads_txn_id !== 'undefined' &&
+                        b.ads_txn_id !== 'null' &&
+                        b.ads_txn_id.trim() !== '';
+          const hasClick = b.gclid || b.gbraid || b.wbraid;
+          return hasTxn || hasClick;
+        }).length;
+
+        const wouldBeSkipped = changedBuyers.length - withValidIdentifiers;
+
         logger.info('Conversion value distribution:', {
           total: changedBuyers.length,
-          with_gclid: changedBuyers.filter(b => b.gclid).length,
-          email_only: changedBuyers.filter(b => !b.gclid).length,
+          with_transaction_id: withValidTxnId,
+          with_click_id: withClickId,
+          with_valid_identifiers: withValidIdentifiers,
+          would_be_skipped: wouldBeSkipped,
           values: valueCounts,
         });
+
+        if (wouldBeSkipped > 0) {
+          logger.warn(`${wouldBeSkipped} buyers would be skipped (no transaction ID or click ID)`);
+        }
 
         logger.info('Step 7: Skipping state update (dry run)');
       } else {

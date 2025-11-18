@@ -37,7 +37,7 @@ class ActiveCampaignClient {
       }
       this.fieldMap = map;
       logger.info('Loaded ActiveCampaign field map', {
-        fields_known: ['gclid', 'wbraid', 'gbraid'].map(k => ({ k, id: map[k] || 'not_found' })),
+        fields_known: ['gclid', 'wbraid', 'gbraid', 'ads_txn_id'].map(k => ({ k, id: map[k] || 'not_found' })),
       });
       return map;
     } catch (err) {
@@ -110,6 +110,7 @@ class ActiveCampaignClient {
       const gclidId = fields['gclid'] || '59';
       const gbraidId = fields['gbraid'] || '64';
       const wbraidId = fields['wbraid'] || '66';
+      const adsTxnIdFieldId = fields['ads_txn_id'] || '73';
 
       while (true) {
         const response = await this.client.get('/api/3/contacts', {
@@ -132,10 +133,11 @@ class ActiveCampaignClient {
 
         // Process each contact
         for (const contact of contacts) {
-          // Extract click identifiers from fieldValues if they exist
+          // Extract click identifiers and transaction ID from fieldValues if they exist
           let gclid = null;
           let wbraid = null;
           let gbraid = null;
+          let ads_txn_id = null;
 
           // Get fieldValues for this specific contact
           // fieldValues are at response.data.fieldValues, not on the contact object
@@ -159,6 +161,15 @@ class ActiveCampaignClient {
             if (wbraidField && wbraidField.value && wbraidField.value !== 'NONE') {
               wbraid = wbraidField.value;
             }
+
+            // Extract Ads Transaction ID
+            const adsTxnIdField = contactFieldValues.find(fv => fv.field === adsTxnIdFieldId);
+            if (adsTxnIdField && adsTxnIdField.value &&
+                adsTxnIdField.value !== 'NONE' &&
+                adsTxnIdField.value.toLowerCase() !== 'none' &&
+                adsTxnIdField.value.trim() !== '') {
+              ads_txn_id = adsTxnIdField.value;
+            }
           }
 
           buyers.push({
@@ -168,6 +179,7 @@ class ActiveCampaignClient {
             gclid: gclid,
             wbraid: wbraid,
             gbraid: gbraid,
+            ads_txn_id: ads_txn_id,
           });
 
           totalFetched++;
@@ -184,6 +196,7 @@ class ActiveCampaignClient {
               with_wbraid: buyers.filter(b => b.wbraid).length,
               with_gbraid: buyers.filter(b => b.gbraid).length,
               with_any_id: buyers.filter(b => b.gclid || b.wbraid || b.gbraid).length,
+              with_ads_txn_id: buyers.filter(b => b.ads_txn_id).length,
             };
             logger.info(`Reached test limit of ${limit} buyers`, stats);
             return buyers;
@@ -202,12 +215,14 @@ class ActiveCampaignClient {
       const wbraidCount = buyers.filter(b => b.wbraid).length;
       const gbraidCount = buyers.filter(b => b.gbraid).length;
       const anyIdCount = buyers.filter(b => b.gclid || b.wbraid || b.gbraid).length;
+      const adsTxnIdCount = buyers.filter(b => b.ads_txn_id).length;
 
       logger.info(`Fetched ${buyers.length} total buyer contacts from list ${this.listId}`, {
         with_gclid: gclidCount,
         with_wbraid: wbraidCount,
         with_gbraid: gbraidCount,
         with_any_click_id: anyIdCount,
+        with_ads_txn_id: adsTxnIdCount,
         email_only: buyers.length - anyIdCount,
         sample_emails: buyers.slice(0, 3).map(b => b.email),
       });
