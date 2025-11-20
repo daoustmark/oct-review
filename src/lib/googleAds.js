@@ -448,11 +448,14 @@ class GoogleAdsClient {
         };
       }
 
-      // Adjustments-only flow: always restate value for changed buyers
-      const adjustedBuyers = buyersWithIdentifiers;
+      // Separate new buyers from existing buyers with value changes
+      const newBuyers = buyersWithIdentifiers.filter(b => b.is_new);
+      const adjustedBuyers = buyersWithIdentifiers.filter(b => !b.is_new);
 
-      logger.info(`Uploading conversion adjustments to Google Ads`, {
-        total: adjustedBuyers.length,
+      logger.info(`Upload strategy:`, {
+        total: buyersWithIdentifiers.length,
+        new_conversions: newBuyers.length,
+        adjustments: adjustedBuyers.length,
         batch_size: batchSize,
         max_retries: maxRetries,
       });
@@ -473,6 +476,44 @@ class GoogleAdsClient {
         email_only: buyersWithoutIdentifiers.length,
         errors: [],
       };
+
+      // Process NEW CONVERSIONS first
+      if (newBuyers.length > 0) {
+        logger.info(`Uploading ${newBuyers.length} new conversions`);
+
+        for (let i = 0; i < newBuyers.length; i += batchSize) {
+          const batch = newBuyers.slice(i, i + batchSize);
+          logger.info(`Processing batch ${Math.floor(i / batchSize) + 1} of ${Math.ceil(newBuyers.length / batchSize)} (new conversions)`);
+
+          // Upload each conversion individually to track success/failure
+          for (const buyer of batch) {
+            try {
+              const result = await this.uploadConversion(buyer);
+              if (result.success) {
+                results.successful++;
+                results.new_conversions++;
+              } else {
+                results.failed++;
+                results.errors.push({
+                  type: 'new_conversion_failed',
+                  email: buyer.email,
+                  error: result.error,
+                });
+              }
+            } catch (error) {
+              results.failed++;
+              results.errors.push({
+                type: 'new_conversion_error',
+                email: buyer.email,
+                error: error.message,
+              });
+              logger.error(`Failed to upload new conversion for ${buyer.email}`, {
+                error: error.message,
+              });
+            }
+          }
+        }
+      }
 
       // Process ADJUSTMENTS (value changes)
       if (adjustedBuyers.length > 0) {
