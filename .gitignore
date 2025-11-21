@@ -1,5 +1,9 @@
 # Documentation (not needed in repo)
 *.md
+# Allow specific documentation for developer review
+!docs/IMPLEMENTATION_SUMMARY.md
+!docs/2025-11-18-GTM-transaction-id-fix.md
+!README.md
 
 # Environment variables and secrets
 .env
